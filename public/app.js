@@ -230,6 +230,7 @@ function addMsg(role, text, container = logEl, via, agent, m = null) {
     sk.textContent = T("→ Skill");
     sk.addEventListener("click", () => { if (window.openSkillFromConversation) window.openSkillFromConversation({ question: question.trim(), answer: window.Cites.unspoken(text, cites) }); });
     acts.append(sk);
+    if (m && window.HistoryTools) acts.append(window.HistoryTools.fromHere(m, () => session.messages));
     if (div.querySelector(".msg-via")) acts.append(div.querySelector(".msg-via"));
     if (m && sentOf.get(m)) acts.append(window.TurnUI.sentLink(sentOf.get(m)));
     div.appendChild(acts);
@@ -339,7 +340,7 @@ function dropExchange(q) {
   session.messages.splice(i);
   if (!session.messages.length) setTitle("");
   // an empty list is never written over a session: the file goes instead
-  if (session.messages.length) persist(); else { clearTimeout(saveTimer); unsaved = null; fetch("/api/sessions/" + encodeURIComponent(session.id) + "?keepDocs=1", { method: "DELETE" }).catch(() => {}); }
+  if (session.messages.length || session.temp) persist(); else { clearTimeout(saveTimer); unsaved = null; fetch("/api/sessions/" + encodeURIComponent(session.id) + "?keepDocs=1", { method: "DELETE" }).catch(() => {}); }
   stopEdit();
   return did;
 }
@@ -374,11 +375,16 @@ function startEdit(q) {
 }
 function stopEdit() { editing = null; $("edit-hint").hidden = true; }
 // Another conversation opens: the question being edited stays behind, as with "Ne pas modifier".
-function leaveEdit() { if (editing) { clearDraft(); stopEdit(); } }
+// What was typed in a temporary conversation stays behind too: the text kept before it comes back.
+function leaveEdit(stay) {
+  if (editing) { clearDraft(); stopEdit(); }
+  if (session.temp && !stay) { try { $("text-input").value = localStorage.getItem(DRAFT) || ""; } catch (_) { $("text-input").value = ""; } }
+}
 
 // ---- the text being typed survives a reload (#519) ----
 const DRAFT = "nemos.draft";
-function saveDraft() { try { const v = $("text-input").value; if (v.trim()) localStorage.setItem(DRAFT, v); else localStorage.removeItem(DRAFT); } catch (_) {} }
+// (not in a temporary conversation: what is typed there is never written, what was kept before stays until it is sent)
+function saveDraft() { try { const v = $("text-input").value; if (!v.trim()) localStorage.removeItem(DRAFT); else if (!session.temp) localStorage.setItem(DRAFT, v); } catch (_) {} }
 function setDraft(text) { const box = $("text-input"); if (!box.value.trim()) { box.value = text; saveDraft(); } }
 function clearDraft() { $("text-input").value = ""; saveDraft(); }
 
@@ -412,6 +418,7 @@ function renderSession() {
   markLast();
   const first = session.messages.find((m) => m.role === "user");
   setTitle(first ? first.text : "");
+  $("temp-hint").hidden = !session.temp;
   document.dispatchEvent(new CustomEvent("nemos:session", { detail: session.id }));   // docs-panel.js, plan-panel.js
 }
 // The identities arrive after the first paint: draw the bubbles again once, with the right avatars.
@@ -436,6 +443,7 @@ function writeNow() {
   }).then(() => { if (window.LeftPanel) window.LeftPanel.refresh(); }).catch(() => {});
 }
 function persist() {
+  if (session.temp) return;   // a temporary conversation lives in this page only
   localStorage.setItem("nemos.currentId", session.id);
   if (unsaved && unsaved !== session) writeNow();
   unsaved = session;
@@ -1323,15 +1331,15 @@ function isNewSessionCommand(text) {
   return /\b(nouvelle|nouvel) (session|conversation|discussion)\b/.test(n) && n.split(" ").length <= 6;
 }
 
-async function newSession({ announce = true } = {}) {
+async function newSession({ announce = true, temp = false } = {}) {
   leaveEdit();
   writeNow();
   // the session that ends gets its review, if turned on (learning-ui.js, #221)
-  if (session.messages.length && window.reviewSession) window.reviewSession(session.id);
-  session = { id: newId(), messages: [] };
-  localStorage.setItem("nemos.currentId", session.id);
+  if (session.messages.length && !session.temp && window.reviewSession) window.reviewSession(session.id);
+  session = { id: newId(), messages: [], temp };
+  if (!temp) localStorage.setItem("nemos.currentId", session.id);   // the page opens again on the last conversation kept
   renderSession();
-  addMsg("system", "— Nouvelle session —");
+  if (!temp) addMsg("system", "— Nouvelle session —");
   if (announce) await say("Nouvelle session. Je t'écoute.", false);
 }
 
@@ -1390,7 +1398,7 @@ async function handleUserText(text, { screen = false, fromShortcut = false, agen
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // agentId: the agent chosen in the Dialogue (agent-picker.js, #311)
-        body: JSON.stringify({ history: historyForModel(), sessionId: session.id, fromShortcut: withScreen && fromShortcut, attachments: atts, agentId: byName || (agentPicker ? agentPicker.value : ""), byName: !!byName, turn: turn.id, ...(window.PlanPanel ? window.PlanPanel.body() : {}), ...(model ? { model: { provider: model.provider, model: model.model } } : {}) }),
+        body: JSON.stringify({ history: historyForModel(), sessionId: session.temp ? "" : session.id, temporary: !!session.temp, fromShortcut: withScreen && fromShortcut, attachments: atts, agentId: byName || (agentPicker ? agentPicker.value : ""), byName: !!byName, turn: turn.id, ...(window.PlanPanel ? window.PlanPanel.body() : {}), ...(model ? { model: { provider: model.provider, model: model.model } } : {}) }),
       });
       reply = await res.json();
     } catch (_) {
@@ -1431,7 +1439,7 @@ async function handleUserText(text, { screen = false, fromShortcut = false, agen
       for (const m of reply.memoryRefused || []) addMsg("memo", window.memoryRefusedText(m));
       if (reply.cut) addMsg("memo", "Conversation trop longue pour ce modèle : Nemos n'en a lu qu'une partie.");
       // proposals to keep, notices of what changed, end-of-session timer (learning-ui.js, #221)
-      if (window.onLearning) window.onLearning(reply, withScreen ? "" : session.id);
+      if (window.onLearning) window.onLearning(reply, withScreen || session.temp ? "" : session.id);
       // done for good, whatever happens to this exchange (#514)
       const did = (reply.reads || []).some((r) => r.kind === "commande") || (reply.proposals || []).some((p) => p.autoResult && !p.autoResult.error)
         || [reply.actions, reply.memorized, reply.forgotten, reply.learned].some((l) => (l || []).length);
@@ -1718,13 +1726,20 @@ async function sendTyped(v) {
 $("text-input").addEventListener("input", saveDraft);
 try { setDraft(localStorage.getItem(DRAFT) || ""); } catch (_) {}
 $("edit-cancel").addEventListener("click", () => { clearDraft(); stopEdit(); });
+$("temp-start").addEventListener("click", () => { $("composer-tune").click(); startDialog("", true); });
+$("temp-keep").addEventListener("click", () => {
+  session.temp = false;
+  $("temp-hint").hidden = true;
+  saveDraft();
+  if (session.messages.length) persist();
+});
 
 // The Dialogue shrinks by itself (#340): when it is left (another page, another window, Nemos closed), its conversation
 // goes to the Assistant, which shows it the next time it opens (Ctrl + click on the sphere).
 const shrunk = () => session.id + ":" + session.messages.length;
 let handedOver = "";
 function leaveDialog() {
-  if (document.documentElement.dataset.view !== "dialog" || !session.messages.length || busy || handedOver === shrunk()) return;
+  if (document.documentElement.dataset.view !== "dialog" || !session.messages.length || session.temp || busy || handedOver === shrunk()) return;
   handedOver = shrunk();
   clearTimeout(saveTimer);
   unsaved = null;
@@ -1746,16 +1761,29 @@ async function openDialog(id) {
   handedOver = shrunk();
   if (window.LeftPanel) window.LeftPanel.refresh();
 }
-function startDialog(agent) {
+function startDialog(agent, temp = false) {
   if (busy) return;
   if (agent) chooseAgent(agent);
   busy = true;
-  newSession({ announce: false }).finally(() => {
+  newSession({ announce: false, temp }).finally(() => {
     busy = false;
     if (listenMode === "handsfree") listenHandsFree(); else idle();
     $("text-input").focus();
     if (window.LeftPanel) window.LeftPanel.refresh();
   });
+}
+// A new conversation that starts with these messages (history-tools.js): the one they come from stays as it is.
+function branchDialog(messages, from) {
+  if (busy || !messages.length) return;
+  const temp = !!session.temp && session.messages.includes(from);
+  leaveEdit(temp);
+  writeNow();
+  session = { id: newId(), messages, temp };
+  persist();
+  renderSession();
+  if (!temp) addMsg("system", "— Nouvelle conversation : l'originale reste dans l'historique —");
+  closeDrawer();
+  $("text-input").focus();
 }
 // choose() says whether the picker changed
 function chooseAgent(id) {
@@ -1764,7 +1792,7 @@ function chooseAgent(id) {
   localStorage.setItem("nemos.agent.dialogue", id);
   return true;
 }
-window.DialogView = { current: () => session.id, messages: () => session.messages, open: openDialog, start: startDialog, leave: leaveDialog, history: () => openDrawer(), agent: () => (agentPicker ? agentPicker.value : ""), choose: chooseAgent };
+window.DialogView = { current: () => session.id, messages: () => session.messages, open: openDialog, start: startDialog, leave: leaveDialog, history: () => openDrawer(), branch: branchDialog, viewing: () => viewing, reload: () => { if (!$("drawer-list").hidden) showList(); }, agent: () => (agentPicker ? agentPicker.value : ""), choose: chooseAgent };
 
 const drawer = $("drawer"), scrim = $("scrim");
 let viewing = null;
@@ -2026,7 +2054,10 @@ async function showDetail(id) {
   $("detail-tags").replaceChildren(tagEditor(s.id));
   const box = $("detail-log");
   box.innerHTML = "";
-  for (const m of s.messages) addMsg(m.role, m.text, box, m.via, m.agent);
+  for (const m of s.messages) {
+    const acts = addMsg(m.role, m.text, box, m.via, m.agent).querySelector(".msg-acts");
+    if (acts && window.HistoryTools) acts.append(window.HistoryTools.fromHere(m, () => s.messages));
+  }
   box.scrollTop = 0;
   $("detail-resume").hidden = s.id === session.id;
 }
