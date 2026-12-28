@@ -942,14 +942,17 @@ window.onTranscript = (msg) => {
 
 // A citation of an answer (#645): the note opens on the transcript, at the segment, briefly highlighted.
 window.openCite = async (id, t) => {
-  await saveNow();
-  let note;
-  try {
-    const r = await fetch("/api/meeting/" + encodeURIComponent(id));
-    if (!r.ok) throw new Error();
-    note = await r.json();
-  } catch (_) { alert("Impossible d'ouvrir cette note."); return; }
-  showNote(note);
+  let note = openNote;
+  // a source clicked under the question asked in this note: it is already open, its answers stay
+  if (!note || note.id !== id) {
+    await saveNow();
+    try {
+      const r = await fetch("/api/meeting/" + encodeURIComponent(id));
+      if (!r.ok) throw new Error();
+      note = await r.json();
+    } catch (_) { alert("Impossible d'ouvrir cette note."); return; }
+    showNote(note);
+  }
   showView("notes");
   panelClosedByUser = false;
   openPanel();
@@ -982,6 +985,12 @@ function renderAnswers() {
     d.classList.add("md"); d.innerHTML = answerHtml(m.text);
     if (m.role === "assistant") { window.Cites.link(d, m.cites, window.openCite); }
     box.appendChild(d);
+    if (m.partial) {   // a long transcript is not sent whole (#802)
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "Réunion longue : Nemos a lu le début, la fin et une partie du reste.";
+      box.append(p);
+    }
     if (m.cards) box.append(...m.cards);   // what Nemos proposes to keep, with its state
   }
   $("note-answers").hidden = !askHistory.length;
@@ -1004,7 +1013,7 @@ $("note-ask").addEventListener("submit", async (e) => {
       body: JSON.stringify({ id: openNote.id, history: askHistory.slice(0, -1).map(({ role, text }) => ({ role, text })), agentId: meetingPicker ? meetingPicker.value : "" }),
     })).json();
   } catch (_) { r = { error: "Impossible de joindre le moteur de Nemos." }; }
-  askHistory[askHistory.length - 1] = { role: "assistant", text: r.text || r.error || "Pas de réponse.", cites: r.cites,
+  askHistory[askHistory.length - 1] = { role: "assistant", text: r.text || r.error || "Pas de réponse.", cites: r.cites, partial: r.partial,
     cards: window.learnCard ? (r.learn || []).map(window.learnCard) : [] };
   renderAnswers();
   for (const l of r.learned || []) window.notifyLearned(l);
