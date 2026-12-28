@@ -39,16 +39,21 @@ pub fn key_name(id: &str, kind: &str) -> String {
     format!("CONNECTOR_{}_{}", id.to_uppercase(), suffix)
 }
 
+fn is_list(v: &Value) -> bool {
+    v.get("connectors").is_some_and(Value::is_array)
+}
+
 /// Read `connectors.json`; a missing or damaged file reads as an empty list, like Node.
 pub fn read(data_dir: &Path) -> Vec<Map<String, Value>> {
     let path = data_dir.join("connectors.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(arr) = v.get("connectors").and_then(Value::as_array) else {
+    // read as `write` judges it: what one takes for sound, the other must not take for empty
+    let v =
+        crate::safe_file::read_json(&path, is_list).map_or(None, crate::safe_file::Found::value);
+    let Some(arr) = v
+        .as_ref()
+        .and_then(|v| v.get("connectors"))
+        .and_then(Value::as_array)
+    else {
         return Vec::new();
     };
     arr.iter()
@@ -62,12 +67,11 @@ pub fn read(data_dir: &Path) -> Vec<Map<String, Value>> {
         .collect()
 }
 
-fn write(data_dir: &Path, list: &[Map<String, Value>]) {
+fn write(data_dir: &Path, list: &[Map<String, Value>]) -> Result<(), String> {
     let path = data_dir.join("connectors.json");
     let doc = json!({ "connectors": list });
-    if let Ok(text) = serde_json::to_string_pretty(&doc) {
-        let _ = std::fs::write(&path, text);
-    }
+    crate::safe_file::write_json(&path, &doc, is_list)
+        .map_err(|_| crate::safe_file::NOT_SAVED.to_owned())
 }
 
 /// Node's `/^[a-z0-9]{6,20}$/` for connector ids.
@@ -253,7 +257,7 @@ pub fn create(data_dir: &Path, body: &Value) -> Result<Map<String, Value>, Strin
         c.insert("project".into(), json!(""));
     }
     list.push(c);
-    write(data_dir, &list);
+    write(data_dir, &list)?;
     let out = view(&list[list.len() - 1], &read_keys(data_dir), &[]);
     Ok(json!({ "ok": true, "connector": out })
         .as_object()
@@ -355,10 +359,10 @@ pub async fn update(data_dir: &Path, id: &str, body: &Value) -> Result<Map<Strin
         }
     }
     if !secret.is_empty() {
-        crate::keys::save_key(data_dir, &key_name(id, &kind), &secret);
+        crate::keys::save_key(data_dir, &key_name(id, &kind), &secret)?;
     }
     let snapshot = c.clone();
-    write(data_dir, &list);
+    write(data_dir, &list)?;
     crate::notion::clear_cache();
     let out = view(&snapshot, &read_keys(data_dir), &crate::mcp::list(data_dir));
     Ok(json!({ "ok": true, "connector": out })
@@ -460,8 +464,14 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<Map<String, Value>, String> {
         return Err("Connecteur introuvable.".to_owned());
     };
     let gone = list.remove(at);
-    write(data_dir, &list);
-    crate::keys::remove_key(data_dir, &key_name(id, &string(gone.get("type"))));
+    // the list first: a connector still in it keeps its key
+    write(data_dir, &list)?;
+    let key = key_name(id, &string(gone.get("type")));
+    if let Err(e) = crate::keys::remove_key(data_dir, &key) {
+        list.insert(at, gone);
+        write(data_dir, &list)?;
+        return Err(e);
+    }
     crate::notion::clear_cache();
     Ok(json!({ "ok": true }).as_object().unwrap().clone())
 }
@@ -496,7 +506,7 @@ pub fn adopt(
         );
     }
     let id = c.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-    crate::keys::save_key(data_dir, &key_name(&id, kind), url);
+    let _ = crate::keys::save_key(data_dir, &key_name(&id, kind), url);
     if read_keys(data_dir)
         .get(&key_name(&id, kind))
         .map(String::as_str)
@@ -505,7 +515,9 @@ pub fn adopt(
         return false;
     }
     list.push(c);
-    write(data_dir, &list);
+    if write(data_dir, &list).is_err() {
+        return false;
+    }
     read(data_dir)
         .iter()
         .any(|x| x.get("id").and_then(Value::as_str) == Some(id.as_str()))
@@ -561,9 +573,11 @@ pub async fn link_notion(data_dir: &Path, server_id: &str) {
         .find(|c| linked.as_deref() == Some(string(c.get("id")).as_str()))
     {
         c.insert("mcp".to_owned(), json!(server_id));
-        write(data_dir, &list);
+        if write(data_dir, &list).is_err() {
+            return;
+        }
         // the same bases are read without it: "Débrancher" must leave nothing behind
-        crate::keys::remove_key(data_dir, &key_name(&linked.unwrap_or_default(), "notion"));
+        let _ = crate::keys::remove_key(data_dir, &key_name(&linked.unwrap_or_default(), "notion"));
         return;
     }
     let c = json!({
@@ -571,7 +585,7 @@ pub async fn link_notion(data_dir: &Path, server_id: &str) {
         "meetingsDb": "", "tasksDb": "", "hidden": [], "mcp": server_id,
     });
     list.extend(c.as_object().cloned());
-    write(data_dir, &list);
+    let _ = write(data_dir, &list);
 }
 
 /// At start, a connection whose link failed (no network at that moment) is tried again
@@ -939,5 +953,43 @@ mod tests {
         std::fs::write(d.join("mcp.json"), NOTION_SERVER).unwrap();
         relink(&d).await;
         assert_eq!(crate::js::string(read(&d)[0].get("mcp")), "srv123456");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connector_that_cannot_be_removed_keeps_its_key() {
+        let d = tempfile::tempdir().unwrap();
+        let list = json!({ "connectors": [{ "id": "abcdef1", "type": "webhook", "name": "x" }] });
+        std::fs::write(d.path().join("connectors.json"), list.to_string()).unwrap();
+        crate::keys::save_key(d.path(), &key_name("abcdef1", "webhook"), "https://x.fr").unwrap();
+        let locked = crate::safe_file::testing::locked(d.path(), || remove(d.path(), "abcdef1"));
+        assert!(locked.is_err());
+        assert_eq!(read(d.path()).len(), 1);
+        assert!(read_keys(d.path()).contains_key(&key_name("abcdef1", "webhook")));
+        remove(d.path(), "abcdef1").unwrap();
+        assert!(read(d.path()).is_empty());
+        assert!(!read_keys(d.path()).contains_key(&key_name("abcdef1", "webhook")));
+    }
+
+    #[test]
+    fn a_damaged_list_is_kept_aside() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("connectors.json"), "{ cut").unwrap();
+        write(d.path(), &[]).unwrap();
+        assert_eq!(
+            crate::safe_file::testing::asides(d.path(), "connectors"),
+            ["{ cut"]
+        );
+    }
+
+    #[test]
+    fn a_list_with_a_byte_order_mark_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!(
+            "\u{feff}{}",
+            json!({ "connectors": [{ "id": "abcdef1", "type": "webhook" }] })
+        );
+        std::fs::write(d.path().join("connectors.json"), text).unwrap();
+        assert_eq!(read(d.path()).len(), 1);
     }
 }
