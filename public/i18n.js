@@ -3203,6 +3203,32 @@ if (LANG !== "fr" && LANG !== "en") document.write('<script src="/i18n-' + LANG 
     "Un studio, c'est une mini-app à toi : demande une maquette à Nemos, puis « Garder en artefact ». Elle reste dans la barre de gauche et peut s'installer comme app.": "A studio is a mini-app of your own: ask Nemos for a mock-up, then “Keep as an artifact”. It stays in the left-hand bar and can be installed as an app.",
     "Réglages > Général > Apparence : passe Nemos en sombre et choisis sa couleur principale.": "Settings > General > Appearance: switch Nemos to dark and choose its main colour.",
     "Âme": "Soul",
+    "Navigateur": "Browser",
+    "Un Chrome à part que Nemos pilote, visible à droite du Dialogue": "A separate Chrome that Nemos drives, shown on the right of the Dialogue",
+    "Active d'abord « Contrôle de l'ordinateur ».": "Turn on “Computer control” first.",
+    "Page ouverte dans le navigateur piloté": "Page open in the driven browser",
+    "Prendre la main": "Take over",
+    "À toi, dans la fenêtre de Chrome : Nemos ne voit plus la page.": "Your turn, in the Chrome window: Nemos no longer sees the page.",
+    "Nemos a la main.": "Nemos is in control.",
+    "Voir la page": "See the page",
+    "Demande à Nemos d'ouvrir un site : la page s'affiche à droite du Dialogue, et « Prendre la main » te laisse continuer dans Chrome.": "Ask Nemos to open a site: the page shows on the right of the Dialogue, and “Take over” lets you carry on in Chrome.",
+    "Jeton du bot": "Bot token",
+    "Dans Telegram, écris /newbot à @BotFather, puis colle ici le jeton qu'il te donne.": "In Telegram, write /newbot to @BotFather, then paste the token it gives you here.",
+    "Relié à": "Linked to",
+    "Bot connecté :": "Bot connected:",
+    "Ouvrir dans Telegram": "Open in Telegram",
+    "Envoie ce code à ton bot depuis ton téléphone. Il marche une fois, pendant 10 minutes :": "Send this code to your bot from your phone. It works once, for 10 minutes:",
+    "Relier un autre téléphone": "Link another phone",
+    "Nouveau code": "New code",
+    "Déconnecter": "Disconnect",
+    "Parler à Nemos par Telegram": "Talk to Nemos through Telegram",
+    "Pose une question, retrouve une réunion ou garde une idée depuis ton téléphone, quand ton ordinateur est allumé et Nemos ouvert. Par Telegram, Nemos ne fait que lire et répondre : il n'agit jamais sur ton ordinateur.": "Ask a question, find a meeting or keep an idea from your phone, while your computer is on and Nemos is open. Through Telegram, Nemos only reads and answers: it never acts on your computer.",
+    "Tes questions et les réponses, extraits de réunion compris, passent par les serveurs de Telegram, qui peut les lire.": "Your questions and the answers, meeting excerpts included, go through the servers of Telegram, which can read them.",
+    "Ce jeton n'a pas la forme de ceux de @BotFather.": "This token does not look like the ones from @BotFather.",
+    "Telegram ne répond pas. Vérifie ta connexion.": "Telegram is not answering. Check your connection.",
+    "Telegram refuse ce jeton.": "Telegram refuses this token.",
+    "Ce bot est déjà utilisé ailleurs.": "This bot is already used elsewhere.",
+    "Réglages > Connecteurs > Telegram : pose tes questions à Nemos depuis ton téléphone, quand l'ordinateur est allumé.": "Settings > Connectors > Telegram: ask Nemos your questions from your phone, while the computer is on.",
   };
   // sentences with a variable part
   const RULES = [
@@ -3458,26 +3484,49 @@ if (LANG !== "fr" && LANG !== "en") document.write('<script src="/i18n-' + LANG 
     [/^Tâches de la réunion : (.+)$/, "Meeting tasks: $1"],
   ];
   // French month/day names in dates built by the page are already localised through LOCALE.
+  // platform.js renames a word in the sentences of the app (a "PC" is a "Mac" on a Mac): only in the sentences known here,
+  // never in what the user wrote, nor in what a pattern caught between its brackets (a file name, a title).
+  const os = (s) => (window.osWords ? window.osWords(s) : s);
+  function osAround(core, re) {
+    try {
+      const m = new RegExp(re.source, re.flags + "d").exec(core);
+      let out = "", at = 0;
+      for (const [a, b] of m.indices.slice(1).filter(Boolean).sort((x, y) => x[0] - y[0])) { if (a < at) continue; out += os(core.slice(at, a)) + core.slice(a, b); at = b; }
+      return out + os(core.slice(at));
+    } catch (_) { return core; }
+  }
   function tr(s) {
-    if (LANG === "fr" || !s) return s;
+    if (!s || (LANG === "fr" && !window.osWords)) return s;
     const m = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
     const core = m[2];
     if (!core) return s;
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+    if (LANG === "fr") {
+      // the French page is not translated: only the renaming is left to do, and most texts have nothing to rename
+      if (os(core) === core) return s;
+      if (own(EN, core)) return m[1] + os(core) + m[3];
+      for (const [re] of RULES) if (re.test(core)) return m[1] + osAround(core, re) + m[3];
+      return s;
+    }
     const pack = LANG !== "en" ? I18N_PACKS[LANG] : null;
-    if (pack && own(pack.strings, core)) return m[1] + pack.strings[core] + m[3];
+    if (pack && own(pack.strings, core)) return m[1] + os(pack.strings[core]) + m[3];
     // missing in this language: English
-    if (own(EN, core)) return m[1] + EN[core] + m[3];
+    if (own(EN, core)) return m[1] + os(EN[core]) + m[3];
     // a pack's rules are keyed by the French pattern's source, so the patterns live only here
-    for (const [re, rep] of RULES) if (re.test(core)) return m[1] + core.replace(re, pack && own(pack.rules, re.source) ? pack.rules[re.source] : rep) + m[3];
+    for (const [re, rep] of RULES) if (re.test(core)) {
+      const to = pack && own(pack.rules, re.source) ? pack.rules[re.source] : rep;
+      return m[1] + core.replace(re, typeof to === "string" ? os(to) : to) + m[3];
+    }
     return s;
   }
-  window.tr = tr;
-  if (LANG === "fr") return;
-
   // never translate the user's own content
   // #summary-body (the notes themselves) is skipped, not the whole card: its header and legend are interface text (#595)
   const SKIP = '[contenteditable], [data-noi18n], textarea, script, style, .msg.user, .msg.assistant, .home-title-text, .home-meta, #summary-body, #transcript, #memory-list, #drawer-list, #np-fields, #notion-fields, #notion-meetings, #notion-tasks, #tools-list .tool-item strong, #tools-list .tool-item div, #sv-items .sv-item, #note-answers-list, #focus-task, .chip-mail, #tpl-list .tpl-name, #session-label';
+  // platform.js keeps the words of these places too, in French as well (a "PC" written by the user stays a "PC" on a Mac)
+  window.userContent = SKIP;
+  window.tr = tr;
+  if (LANG === "fr") return;
+
   const ATTRS = ["placeholder", "title", "aria-label"];
   const skip = (el) => !el || (el.closest && el.closest(SKIP));
   // labels (placeholder, tooltip) are always interface text, even on a text box or inside the transcript;
