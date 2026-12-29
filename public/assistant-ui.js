@@ -392,16 +392,17 @@
           nativeUnsubscribe = null; nativeId = ""; input.value = "";
           button.classList.remove("on");
           if (event.type === "error") {
-            if (SR) { forceChrome = true; button.click(); }
+            if (SR && !window.NemosSpeech.staysHere()) { forceChrome = true; button.click(); }
             else $("asst-meta").textContent = T(window.NemosSpeech.message(event.code));
           }
         }
       });
-      const result = await window.NemosSpeech.start("assistant");
+      const result = await window.NemosSpeech.start("assistant").catch(() => ({ error: "nativeSpeechUnavailable", code: "nativeSpeechUnavailable" }));
       if (result.error) {
         if (nativeUnsubscribe) nativeUnsubscribe();
         nativeUnsubscribe = null; button.classList.remove("on");
-        if (SR) return $("asst-mic").click();
+        // straight to the browser's: asking the list again would give the same engine, without end
+        if (SR && !window.NemosSpeech.staysHere()) { forceChrome = true; return $("asst-mic").click(); }
         $("asst-meta").textContent = T(window.NemosSpeech.message(result.code));
         return;
       }
@@ -410,6 +411,13 @@
     }
     if (!SR) return;
     if (rec) { rec.stop(); return; }
+    // on a Mac the voice may have to stay there, even when the list could not be read (#846)
+    const place = window.NemosSpeech ? await window.NemosSpeech.place() : window.NEMOS_OS === "mac" ? "unknown" : "free";
+    if (rec) return;
+    if (place !== "free") {
+      $("asst-meta").textContent = T(place === "here" ? window.NemosSpeech.message("nativeSpeechUnavailable") : "Le serveur de Nemos ne répond pas.");
+      return;
+    }
     rec = new SR();
     rec.lang = window.SPEECH_LOCALE || "fr-FR";
     rec.interimResults = true;

@@ -130,11 +130,23 @@
   // Asked beforehand: the user talks as soon as the keys are down, and the first words were lost meanwhile (#726).
   // Asked again behind each question, for the next one.
   let known = null;
-  const systemSpeech = () => window.NemosSpeech ? Promise.resolve() : new Promise((ok, ko) => {
+  // Loaded once: a second copy, asked at the same moment, would forget the session of the first (#846).
+  let speechLoad = null;
+  const systemSpeech = () => window.NemosSpeech ? Promise.resolve() : speechLoad || (speechLoad = new Promise((ok, ko) => {
     const s = el("script");
-    s.src = "/native-speech.js"; s.onload = ok; s.onerror = ko;
+    s.src = "/native-speech.js"; s.onload = ok; s.onerror = (e) => { speechLoad = null; ko(e); };
     document.head.append(s);
-  });
+  }));
+
+  // As native-speech.js's place(), which this page loads only for those who chose the system's engine.
+  async function voicePlace() {
+    if (!/Mac/i.test(navigator.platform)) return "free";
+    try {
+      const r = await fetch("/api/native-speech/here?language=" + encodeURIComponent(window.SPEECH_LOCALE || "fr-FR"), { signal: AbortSignal.timeout(3000) });
+      const { here } = await r.json();
+      return !r.ok || typeof here !== "boolean" ? "unknown" : here ? "here" : "free";
+    } catch (_) { return "unknown"; }
+  }
 
   async function open(io, hold) {
     const asked = choice().catch(() => known || { live: false, engine: "chrome" });
@@ -142,6 +154,11 @@
     if (!io.alive()) return;
     if (live && await openLive(io, hold)) return;
     if (engine === "windows" || engine === "apple") return openSystem(io, hold);
+    // what this page knew may be old: nothing else opens before the server has said the voice may leave (#846)
+    const place = await voicePlace();
+    if (!io.alive()) return;
+    if (place === "here") return openSystem(io, hold);
+    if (place === "unknown") return io.fail("Le serveur de Nemos ne répond pas.");
     if (engine === "chrome" && SR) return openBrowser(io, hold);
     return openClip(io, hold);
   }
@@ -262,7 +279,11 @@
       if (e.type === "error") io.fail(window.NemosSpeech.message(e.code));
     });
     const r = await window.NemosSpeech.start(hold ? "dictation" : "handsfree");
-    if (r.error) { off(); return openClip(io, hold); }
+    if (r.error) {
+      off();
+      // the voice had to stay on this Mac (#846): say it, and send nothing to the models of the list
+      return window.NemosSpeech.staysHere() ? io.fail(window.NemosSpeech.message(r.code)) : openClip(io, hold);
+    }
     id = r.id;
     io.on(() => { window.NemosSpeech.stop(id); setTimeout(() => io.done(all()), 2000); }, () => { off(); window.NemosSpeech.stop(id); });
   }
@@ -293,7 +314,10 @@
       };
       r.onend = () => {
         // while the keys are held, a pause must not end the question
-        if (hold && !stopped && io.alive()) return start();
+        if (hold && !stopped && io.alive()) {
+          // asked again: the setting may have been turned on since; what was said so far is kept
+          return voicePlace().then((place) => { if (place === "free" && !stopped && io.alive()) start(); else io.done(all()); });
+        }
         io.done(all());
       };
       r.start();
