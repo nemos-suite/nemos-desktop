@@ -702,8 +702,8 @@ async function refreshSttEngine() {
       if (selected) sttEngine = selected.provider;
     }
   } catch (_) {}
+  // The microphone is not opened ahead of time: the system would show it in use with nobody dictating.
   if (sttEngine === "chrome") clipRec.release();
-  else whenVisible(() => clipRec.warm().then(() => clipRec.idleSoon(), () => {}));
 }
 
 let nativeSession = "", nativeUnsubscribe = null;
@@ -730,8 +730,8 @@ function nativeSpeechFinish() {
 }
 
 // Records the mic as 16 kHz mono WAV, which every engine reads without conversion on the server.
-// The stream stays open between presses, since opening the mic takes several hundred ms on some PCs,
-// but closes after a minute without use so Chrome's recording indicator does not stay on.
+// The mic opens on the first press. The stream then stays open between presses, since opening it takes several
+// hundred ms on some PCs, but closes after a minute without use so the recording indicator does not stay on.
 const CLIP_RATE = 16000;
 const CLIP_IDLE_MS = 60000;
 const clipRec = {
